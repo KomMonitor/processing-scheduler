@@ -1,4 +1,5 @@
-FROM node:alpine
+# pinned to a Node.js release patched against CVE-2026-111497 (Brotli decoder OOB write)
+FROM node:26.13.0-alpine3.24
 RUN mkdir -p /code/tmp
 COPY . /code
 WORKDIR /code
