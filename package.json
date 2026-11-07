@@ -21,7 +21,7 @@
     "axios": "^1.21.0",
     "crypto-js": "^4.2.0",
     "dotenv": "^8.6.0",
-    "kommonitor-keycloak-helper": "^1.1.0",
+    "kommonitor-keycloak-helper": "github:KomMonitor/keycloak-helper#master",
     "node-cron": "^2.0.3"
   },
   "devDependencies": {
