@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!index.js
+!dataManagementHelper/
+!dataManagementHelper/*.js
+!processingEngineHelper/
+!processingEngineHelper/*.js
+!indicatorProcessHelper/
+!indicatorProcessHelper/*.js
+!executionContext/
+!executionContext/*.js
+!test/
+!test/*.js
+!test/*.cjs

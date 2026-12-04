@@ -1,8 +1,7 @@
 const axios = require("axios");
 
 const encryptionHelper = require("./EncryptionHelperService");
-var keycloakHelper = require("kommonitor-keycloak-helper");
- keycloakHelper.initKeycloakHelper(process.env.KEYCLOAK_AUTH_SERVER_URL, process.env.KEYCLOAK_REALM, process.env.KEYCLOAK_RESOURCE, process.env.KEYCLOAK_CLIENT_SECRET, process.env.KEYCLOAK_ADMIN_RIGHTS_USER_NAME, process.env.KEYCLOAK_ADMIN_RIGHTS_USER_PASSWORD, process.env.KOMMONITOR_ADMIN_ROLENAME);
+const executionContext = require('../executionContext/executionContext');
 
 const propertyName_targetIndicator = "indicatorId";
 const propertyName_indicatorId = "indicatorId";
@@ -12,61 +11,30 @@ const propertyName_georesourceId = "georesourceId";
 
 // aquire connection details to KomMonitor data management api instance from environment variables
 // construct fixed starting URL to make requests against running KomMonitor data management api
-const kommonitorDataManagementURL = process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET;
-
-async function fetchAllScriptsMetadata (){
-    console.log("fetching script metadata array from KomMonitor data management API");
-
-    var config = await keycloakHelper.requestAccessToken();
-  
-    //GET
-    return await axios.get(kommonitorDataManagementURL + "/process-scripts", config)
-      .then(response => {
-        response = encryptionHelper.decryptAPIResponseIfRequired(response);
-        return response.data;
-      })
-      .catch(error => {
-        console.log("Error when fetching script metadata. Error was: " + error);
-        throw error;
-      });
+async function fetchMetadata(resource, context) {
+    try {
+        const response = await axios.get(process.env.KOMMONITOR_DATA_MANAGEMENT_URL + '/' + resource,
+            executionContext.config(context));
+        // Do not enter the legacy decrypt helper's raw-error logging path on malformed data.
+        // A decryption error is silenced there and the non-array response fails closed here.
+        let decoded;
+        const originalError = console.error;
+        try {
+            console.error = () => {};
+            decoded = encryptionHelper.decryptAPIResponseIfRequired(response).data;
+        } finally { console.error = originalError; }
+        if (!Array.isArray(decoded)) throw new Error('Invalid metadata response');
+        return decoded;
+    } catch (_) { throw new Error('Required metadata unavailable'); }
 }
-
-async function fetchAllIndicatorsMetadata (){
-    console.log("fetching indicator metadata array from KomMonitor data management API");
-
-    var config = await keycloakHelper.requestAccessToken();
-  
-    //GET
-    return await axios.get(kommonitorDataManagementURL + "/indicators", config)
-      .then(response => {
-        // response.data should be the script as byte[]
-        response = encryptionHelper.decryptAPIResponseIfRequired(response);
-        return response.data;
-      })
-      .catch(error => {
-        console.log("Error when fetching indicators metadata. Error was: " + error);
-        throw error;
-      });
-}
-
-async function fetchAllGeoresourcesMetadata (){
-    console.log("fetching georesources metadata array from KomMonitor data management API");
-
-    var config = await keycloakHelper.requestAccessToken();
-  
-    //GET
-    return await axios.get(kommonitorDataManagementURL + "/georesources", config)
-      .then(response => {
-        response = encryptionHelper.decryptAPIResponseIfRequired(response);
-        return response.data;
-      })
-      .catch(error => {
-        console.log("Error when fetching georesources metadata. Error was: " + error);
-        throw error;
-      });
-}
+async function fetchAllScriptsMetadata(context) { return fetchMetadata('process-scripts', context); }
+async function fetchAllIndicatorsMetadata(context) { return fetchMetadata('indicators', context); }
+async function fetchAllGeoresourcesMetadata(context) { return fetchMetadata('georesources', context); }
 
 function getIndicatorMetadata(indicatorId, allIndicatorsMetadataArray){
+    if (allIndicatorsMetadataArray.filter(item => item?.indicatorId === indicatorId).length !== 1) {
+        throw new Error('Bound indicator unavailable');
+    }
     for (const indicatorMetadata of allIndicatorsMetadataArray) {
         if(indicatorMetadata[propertyName_indicatorId] === indicatorId){
             return indicatorMetadata;
@@ -77,6 +45,9 @@ function getIndicatorMetadata(indicatorId, allIndicatorsMetadataArray){
 }
 
 function getGeoresourceMetadata(georesourceId, allGeoresourcesMetadataArray){
+    if (allGeoresourcesMetadataArray.filter(item => item?.georesourceId === georesourceId).length !== 1) {
+        throw new Error('Bound georesource unavailable');
+    }
     for (const georesourceMetadata of allGeoresourcesMetadataArray) {
         if(georesourceMetadata[propertyName_georesourceId] === georesourceId){
             return georesourceMetadata;

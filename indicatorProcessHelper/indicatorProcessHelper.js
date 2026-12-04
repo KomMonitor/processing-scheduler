@@ -4,108 +4,60 @@ const processingEngineHelper = require("../processingEngineHelper/processingEngi
 var TRIGGER_PAST_VALUES;
 var NUMBER_OF_DAYS_FOR_PAST_TRIGGERING;
 
-const triggerIndicatorComputationForMissingTimestamps = async function(TRIGGER_DATES_FROM_THE_PAST, NUMBER_OF_DAYS){
+const executionContext = require('../executionContext/executionContext');
+let checking = false;
 
-    TRIGGER_PAST_VALUES = TRIGGER_DATES_FROM_THE_PAST;
-    NUMBER_OF_DAYS_FOR_PAST_TRIGGERING = NUMBER_OF_DAYS;
-
-    if(TRIGGER_PAST_VALUES){
-        console.log("TRIGGER_PAST_VALUES is set to true. Thus, already existing timestamps will be overwritten for past time period of '" + NUMBER_OF_DAYS_FOR_PAST_TRIGGERING + "' days.");
-    }
-    // simple approach
-
-    // get all scripts metadata from data management API
-
-    // for each script metadata
-    // identify targetIndicator and fetch its metadata
-    // identify necessary base indicators and georesources
-    
-    // fetch base indicator and georesource metadata 
-    // compare timestamps and identify missing timestamps according to updateInterval of targetIndicator
-    // trigger computation for each missing timestamp
-    
-    var allScriptsMetadata = await dataManagementHelper.fetchAllScriptsMetadata();
-    var allIndicatorsMetadata = await dataManagementHelper.fetchAllIndicatorsMetadata();
-    var allGeoresourcesMetadata = await dataManagementHelper.fetchAllGeoresourcesMetadata();
-
-    // first trigger scripts that only require georesources or baseIndicators that are not computed as well
-    var scripts_independentFromOtherScriptIndicators = findScripts_independentFromOtherScriptIndicators(allScriptsMetadata);
-
-    // trigger other scripts (such scripts, that require an indicator that is also computed)
-    var scripts_dependingOnOtherScriptIndicators = allScriptsMetadata.filter(scriptMetadata => {
-        if (scripts_independentFromOtherScriptIndicators.includes(scriptMetadata)){
-            return false;
+const triggerIndicatorComputationForMissingTimestamps = async function(overwrite, days) {
+    if (checking) return { skipped: 'overlap' };
+    checking = true;
+    let context;
+    try {
+        if (typeof overwrite !== 'boolean' || !Number.isSafeInteger(Number(days)) || Number(days) < 0) {
+            throw new Error('Invalid overwrite configuration');
         }
-        return true;
-    });
-
-    await triggerScriptExecution(scripts_independentFromOtherScriptIndicators, allIndicatorsMetadata, allGeoresourcesMetadata);
-    await triggerScriptExecution(scripts_dependingOnOtherScriptIndicators, allIndicatorsMetadata, allGeoresourcesMetadata);
-
-    console.log("All scripts have been triggered.");
+        TRIGGER_PAST_VALUES = overwrite;
+        NUMBER_OF_DAYS_FOR_PAST_TRIGGERING = Number(days);
+        context = await executionContext.open();
+        const scripts = await dataManagementHelper.fetchAllScriptsMetadata(context);
+        const indicators = await dataManagementHelper.fetchAllIndicatorsMetadata(context);
+        const georesources = await dataManagementHelper.fetchAllGeoresourcesMetadata(context);
+        // Validate every commissioned job before triggering any of them. Never broaden a failed read.
+        const jobs = context.jobs.map(job => {
+            const matches = scripts.filter(script => script?.scriptId === job.scriptId);
+            if (matches.length !== 1) throw new Error('Bound script unavailable');
+            const script = matches[0];
+            if (script.indicatorId !== job.targetIndicatorId
+                || !sameIds(script.requiredIndicatorIds, job.baseIndicatorIds)
+                || !sameIds(script.requiredGeoresourceIds, job.georesourceIds)) {
+                throw new Error('Script resource binding changed');
+            }
+            const target = dataManagementHelper.getScriptTargetIndicatorMetadata(script, indicators);
+            const bases = dataManagementHelper.getScriptBaseIndicatorMetadataArray(script, indicators);
+            const geos = dataManagementHelper.getScriptGeoresourceMetadataArray(script, georesources);
+            const candidates = identifyMissingTimestampsForTargetIndicator(target, bases, geos);
+            const targetDates = [...new Set(candidates)].filter(date => job.targetDates.includes(date)
+                && (!(target.applicableDates || []).includes(date) || job.overwriteDates.includes(date)));
+            return { script, targetDates };
+        });
+        // Retain the existing independent-first ordering within the explicit job binding.
+        const targets = new Set(jobs.map(job => job.script.indicatorId));
+        jobs.sort((a, b) => Number(a.script.requiredIndicatorIds.some(id => targets.has(id)))
+            - Number(b.script.requiredIndicatorIds.some(id => targets.has(id))));
+        let triggered = 0;
+        for (const job of jobs) if (job.targetDates.length) {
+            await processingEngineHelper.triggerDefaultComputationForTimestamps(job.script, job.targetDates, context);
+            triggered++;
+        }
+        return { triggered };
+    } finally {
+        if (context) executionContext.close(context);
+        checking = false;
+    }
 };
 
-function findScripts_independentFromOtherScriptIndicators(allScriptsMetadata){
-    var independantScripts = [];
-
-    var computableIndicatorIdMap = new Map();
-    
-    for (const scriptMetadata of allScriptsMetadata) {
-        computableIndicatorIdMap.set(scriptMetadata.indicatorId, scriptMetadata);   
-    }
-
-    for (const scriptMetadata of allScriptsMetadata) {
-        var requiredIndicatorIds = scriptMetadata.requiredIndicatorIds;
-        var isIndependentIndicator = true;
-        
-        for (const requiredIndicatorId of requiredIndicatorIds) {
-            if(computableIndicatorIdMap.has(requiredIndicatorId)){
-                isIndependentIndicator = false;
-                break;
-            }   
-        }
-        
-        if(isIndependentIndicator){
-            independantScripts.push(scriptMetadata);
-        }
-    }
-
-    return independantScripts;
-}
-
-async function triggerScriptExecution(scriptsArray, allIndicatorsMetadata, allGeoresourcesMetadata){
-    for (const scriptMetadata of scriptsArray) {
-        try {
-            console.log("Start process for script with id '" + scriptMetadata.scriptId + "' and targetIndicator with id '" + scriptMetadata.indicatorId + "'");
-            var targetIndicatorMetadata = dataManagementHelper.getScriptTargetIndicatorMetadata(scriptMetadata, allIndicatorsMetadata);
-            var baseIndicatorsMetadataArray = dataManagementHelper.getScriptBaseIndicatorMetadataArray(scriptMetadata, allIndicatorsMetadata);
-            var georesourcesMetadataArray = dataManagementHelper.getScriptGeoresourceMetadataArray(scriptMetadata, allGeoresourcesMetadata);
-
-            console.log("Found a total number of '" + baseIndicatorsMetadataArray.length + "' baseIndicators");
-            console.log("Found a total number of '" + georesourcesMetadataArray.length + "' georesources");
-            
-            var missingTimestampsForTargetIndicator = identifyMissingTimestampsForTargetIndicator(targetIndicatorMetadata, baseIndicatorsMetadataArray, georesourcesMetadataArray);
-    
-            console.log("Found a total number of '" + missingTimestampsForTargetIndicator.length + "' missing timestamps");
-
-            console.log("Missing timestamp values are:\n " + missingTimestampsForTargetIndicator + "");
-
-            try {
-                if(missingTimestampsForTargetIndicator.length > 0){
-                    console.log("Send indicator computation request for previously logged targetDates and script with id '" + scriptMetadata.scriptId + "' and targetIndicator with id '" + scriptMetadata.indicatorId + "'");            
-                    await processingEngineHelper.triggerDefaultComputationForTimestamps(scriptMetadata, missingTimestampsForTargetIndicator);    
-                } 
-                else{
-                    console.log("No time series elements have to be computed for script with id '" + scriptMetadata.scriptId + "' and targetIndicator with id '" + scriptMetadata.indicatorId + "'");
-                }               
-            } catch (error) {
-                // repeat request with a time delay?
-                console.error(error);
-            }    
-        } catch (error) {
-            console.error(error);
-        } 
-    }
+function sameIds(actual, expected) {
+    return Array.isArray(actual) && actual.length === expected.length
+        && new Set(actual).size === actual.length && actual.every(id => expected.includes(id));
 }
 
 function identifyMissingTimestampsForTargetIndicator(targetIndicatorMetadata, baseIndicatorsMetadataArray, georesourcesMetadataArray){
@@ -126,11 +78,9 @@ function identifyMissingTimestampsForTargetIndicator(targetIndicatorMetadata, ba
 
     // if any base indicator is present then we do not have to inspect georesource time periods
     if(baseIndicatorsMetadataArray != null && baseIndicatorsMetadataArray != undefined && baseIndicatorsMetadataArray.length > 0){
-        console.log("Finding missing timestamps from base indicators");
         missingTimestampsArray = findMissingTargetTimestamps_fromBaseIndicators(targetIndicatorMetadata, existingTargetIndicatorTimestamps, baseIndicatorsMetadataArray);
     }    
     else{
-        console.log("Finding missing timestamps from georesources time periods as there are no base indicators");
         missingTimestampsArray = findMissingTargetTimestamps_fromGeoresources(targetIndicatorMetadata, existingTargetIndicatorTimestamps, georesourcesMetadataArray);
     } 
 
@@ -244,7 +194,6 @@ function anyBaseIndicatorHasNoApplicableDates(baseIndicatorsMetadataArray){
 function appendMissingBaseIndicatorTimestamps(missingTimestampsArray, existingTargetIndicatorTimestamps, baseIndicatorsMetadataArray, updateInterval){
 
     if(anyBaseIndicatorHasNoApplicableDates(baseIndicatorsMetadataArray)){
-        console.log("At least one baseIndicator has no applicableDates. Hence no indicator computation can be triggered.");
         return [];
     }
 
@@ -287,13 +236,11 @@ function appendMissingBaseIndicatorTimestamps(missingTimestampsArray, existingTa
 
     missingTimestampsArray = Array.from(possibleDatesMap.keys());
 
-    console.log("Identified " + missingTimestampsArray.length + " missing timestamp candidates. Filter out those that are not present for all participating indicators:\n" + missingTimestampsArray);
 
     // filter out any timestamps that are not actually present in all participating indicator datatsets
     // because they cannot be computed anyway as their dates cannot be compared
     missingTimestampsArray = filterForCommonDates(missingTimestampsArray, baseIndicatorsMetadataArray);
 
-    console.log("Identified " + missingTimestampsArray.length + " possible missing timestamps after filter:\n" + missingTimestampsArray);
 
     return missingTimestampsArray;
 }
@@ -477,11 +424,9 @@ function getNextFutureTimestampCandidate(referenceTimestamp, updateInterval){
             date.setFullYear(date.getFullYear() + 1);
             break;   
         case "ARBITRARY":
-            console.log("Update interval is set to arbitrary. It is impossible to determine the next indicatorTimestamp");
             throw Error("Update interval is set to arbitrary. It is impossible to determine the next indicatorTimestamp");  
     
         default:
-            console.log("Update interval is set to arbitrary. It is impossible to determine the next indicatorTimestamp");            
             throw Error("Update interval is set to arbitrary. It is impossible to determine the next indicatorTimestamp");
     }
 
