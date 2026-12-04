@@ -62,6 +62,11 @@ test('scheduler HTTP trigger is authenticated as technical by the integrated PE 
     KOMMONITOR_PROCESSING_ENGINE_URL: url,
     PS_ALLOWED_JOBS: JSON.stringify([{ scriptId: script.scriptId, targetIndicatorId: script.indicatorId,
       baseIndicatorIds: script.requiredIndicatorIds, georesourceIds: [], targetDates: ['2026-11-19'], overwriteDates: [] }]) });
+  const engineHelper = require('node:module').createRequire(component)('kommonitor-keycloak-helper');
+  engineHelper.initKeycloakHelper(process.env.KEYCLOAK_AUTH_SERVER_URL, process.env.KEYCLOAK_REALM,
+    process.env.KEYCLOAK_RESOURCE, process.env.KEYCLOAK_CLIENT_SECRET,
+    process.env.KEYCLOAK_ADMIN_RIGHTS_USER_NAME, process.env.KEYCLOAK_ADMIN_RIGHTS_USER_PASSWORD,
+    process.env.KOMMONITOR_ADMIN_ROLENAME);
   await scheduler.runOnce();
   assert.deepEqual(state.reads, ['/process-scripts', '/indicators', '/georesources']);
   assert.equal(state.grants, 1); assert.equal(state.introspections, 3); assert.equal(state.triggers, 1);
