@@ -31,16 +31,54 @@ if (NUMBER_OF_DAYS_FOR_OVERWRITING_EXISTING_VALUES == undefined || NUMBER_OF_DAY
 }
 
 
-console.log("Initialize with cron schedule '" + cronPattern + "'");
+var runInProgress = false;
+var scheduledTask;
 
-// run every day at 00:30 hours
-cron.schedule(cronPattern, () => {
-  console.log("Begin check to find schedulable indicator processes");
-  
-  try {
-    
-  indicatorProcessHelper.triggerIndicatorComputationForMissingTimestamps(TRIGGER_COMPUTATION_OF_PAST_TIMESTAMPS_OVERWRITING_EXISTING_VALUES, NUMBER_OF_DAYS_FOR_OVERWRITING_EXISTING_VALUES); 
-  } catch (error) {
-    console.error(error);
-  }
-});
+// log a fixed summary only, as request errors carry request headers including the access token
+function failureSummary(error){
+    var status = error && error.response ? error.response.status : undefined;
+    if (Number.isInteger(status) && status >= 400 && status <= 599){
+        return "Scheduler run failed (HTTP " + status + ")";
+    }
+    return "Scheduler run failed";
+}
+
+// performs a single check; a check that starts while another one is still running is skipped
+async function runOnce(){
+    if (runInProgress){
+        return { skipped: "overlap" };
+    }
+
+    runInProgress = true;
+    try {
+        await indicatorProcessHelper.triggerIndicatorComputationForMissingTimestamps(TRIGGER_COMPUTATION_OF_PAST_TIMESTAMPS_OVERWRITING_EXISTING_VALUES, NUMBER_OF_DAYS_FOR_OVERWRITING_EXISTING_VALUES);
+    } finally {
+        runInProgress = false;
+    }
+}
+
+function start(){
+    if (scheduledTask){
+        return scheduledTask;
+    }
+
+    console.log("Initialize with cron schedule '" + cronPattern + "'");
+
+    // run every day at 00:30 hours
+    scheduledTask = cron.schedule(cronPattern, () => {
+        console.log("Begin check to find schedulable indicator processes");
+
+        runOnce().catch(error => {
+            console.error(failureSummary(error));
+        });
+    });
+
+    return scheduledTask;
+}
+
+exports.runOnce = runOnce;
+exports.start = start;
+
+if (require.main === module) {
+    start();
+}
